@@ -149,7 +149,16 @@ const add=id=>{const l=cart.find(c=>c.id==id);l?l.qty++:cart.push({id,qty:1});dr
 const qty=(i,d)=>{cart[i].qty+=d;if(cart[i].qty<1)cart.splice(i,1);draw()};
 const cartV=()=>{if(!cart.length)return `<div class="card narrow"><h2>Your cart is empty</h2><p class="m">Add a service to start an order.</p><button onclick="go('cat')">Browse services</button></div>`;const sub=cart.reduce((a,c)=>a+S(c.id).p*c.qty,0);return `<h1>Your cart</h1><div class="card">${cart.map((c,i)=>`<div class="line"><span>${e(S(c.id).name)}</span><span><button class="s sm" onclick="qty(${i},-1)">−</button> ${c.qty} <button class="s sm" onclick="qty(${i},1)">+</button></span><b>${inr(S(c.id).p*c.qty)}</b></div>`).join("")}<div class="line"><span>GST (${Math.round(CFG.gst*100)}%)</span><b>${inr(sub*CFG.gst)}</b></div><div class="line"><span>Total</span><b>${inr(sub*(1+CFG.gst))}</b></div></div><p class="m">Expected delivery: about ${Math.max(...cart.map(c=>S(c.id).days))} working days after payment.</p><button onclick="chk()">Pay and place order</button>`};
 async function chk(){const o=await API("/orders","POST",{items:cart.map(c=>({id:c.id,qty:c.qty}))});if(o){cart=[];go("o:"+o.id)}}
-const pay=()=>alert("Online payment is being switched on. For now, pay by bank transfer or UPI and send your payment reference in Messages. BEC will mark the order as paid.");
+const loadRzp=()=>window.Razorpay?Promise.resolve():new Promise((ok,no)=>{const s=document.createElement("script");s.src="https://checkout.razorpay.com/v1/checkout.js";s.onload=ok;s.onerror=()=>no(new Error("load"));document.head.appendChild(s)});
+async function pay(id){
+ try{await loadRzp()}catch(_){return alert("Could not load the payment window. Check your connection and try again.")}
+ const o=await API("/pay-order","POST",{orderId:id});if(!o)return;
+ const rz=new Razorpay({key:o.key,amount:o.amount,currency:o.currency,order_id:o.order_id,name:"Bharat Environment Consultants",description:"Order "+o.receipt,prefill:{name:o.name,email:o.email},theme:{color:"#c9a63f"},
+  handler:async r=>{const v=await API("/verify-payment","POST",r,1);
+   alert(v?"Payment successful. Your order is now marked as Paid.":"Your payment was received but confirmation is taking a moment. Refresh in a minute. If the order still shows unpaid, send us a message here with this payment ID: "+r.razorpay_payment_id);
+   go(V)}});
+ rz.on("payment.failed",x=>alert("Payment failed: "+((x.error&&x.error.description)||"please try again.")));
+ rz.open()}
 const listV=()=>{const L=D.orders.filter(o=>isA()||o.uid==me.id);return `<h1>${isA()?"All orders":"My orders"}</h1>`+(L.length?`<div class="grid">${L.map(o=>`<div class="card"><b>${o.id}</b> <span class="pill">${o.st}</span><p>${o.items.map(i=>e(i.name)).join(", ")}</p>${isA()?`<p class="m">${e(o.uname)}</p>`:""}<p class="m">${o.total?inr(o.total):"Awaiting quote"}</p>${o.due?`<p class="m">Due ${fd(o.due)}</p>`:""}<button class="s" onclick="go('o:${o.id}')">Open order</button></div>`).join("")}</div>`:`<p class="m">No orders yet.${isA()?"":" Choose a service to place your first order."}</p>`)};
 const oV=id=>{const o=O(id);if(!o||(!isA()&&o.uid!=me.id))return `<p>Order not found.</p>`;const c={name:o.uname},i=ti(o.st),canPay=o.total&&(o.st=="Awaiting payment"||o.st=="Quote sent");
 return `<button class="s sm" onclick="go('${isA()?"ao":"ord"}')">Back to orders</button><h1>${o.id} <span class="pill">${o.st}</span></h1>
