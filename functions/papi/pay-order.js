@@ -1,63 +1,49 @@
-// POST /papi/pay-order   body: { "quoteId": "<id>" }
-// Creates a Razorpay order for a quote. The amount ALWAYS comes from the database.
-import { json } from "./_rzp.js";
+// POST /papi/pay-order   body: { "orderId": "BEC0007" }   (client must be logged in)
+// Creates a Razorpay order for that portal order. Amount = orders.total (GST included), from the DB.
+import { json, getMe, orderNo, PAYABLE } from "./_rzp.js";
 
 export async function onRequestPost({ request, env }) {
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return json({ error: "Invalid request" }, 400);
-  }
-  const quoteId = body && body.quoteId;
-  if (!quoteId) return json({ error: "quoteId required" }, 400);
+  const db = env.PDB;
+  if (!db) return json({ error: "Database not connected." }, 500);
+  if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET)
+    return json({ error: "Payments are not configured yet." }, 500);
 
-  // TODO (recommended): verify the logged-in client owns this quote,
-  // using the same session check your other /papi routes use.
+  const me = await getMe(db, request);
+  if (!me) return json({ error: "Please sign in." }, 401);
 
-  // ---- ADJUST table/column names here if your schema differs ----
-  const quote = await env.PDB
-    .prepare("SELECT id, amount_inr, status FROM quotes WHERE id = ?")
-    .bind(quoteId)
-    .first();
-  // ---------------------------------------------------------------
+  const b = await request.json().catch(() => ({}));
+  const n = orderNo(b.orderId);
+  const o = n && (await db.prepare("SELECT n,uid,st,total FROM orders WHERE n=?").bind(n).first());
+  if (!o || o.uid !== me.id) return json({ error: "Order not found." }, 404);
+  if (!PAYABLE.includes(o.st)) return json({ error: "This order is not awaiting payment." }, 409);
 
-  if (!quote) return json({ error: "Quote not found" }, 404);
-  if (quote.status === "paid") return json({ error: "Already paid" }, 409);
+  const paise = Math.round(Number(o.total) * 100);
+  if (!Number.isFinite(paise) || paise < 100) return json({ error: "Invalid amount." }, 400);
 
-  const amountPaise = Math.round(Number(quote.amount_inr) * 100);
-  if (!Number.isFinite(amountPaise) || amountPaise < 100)
-    return json({ error: "Invalid amount" }, 400);
-
+  const receipt = "BEC" + String(o.n).padStart(4, "0");
   const res = await fetch("https://api.razorpay.com/v1/orders", {
     method: "POST",
     headers: {
-      "Content-Type": "application/json",
-      Authorization: "Basic " + btoa(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`),
+      "content-type": "application/json",
+      authorization: "Basic " + btoa(env.RAZORPAY_KEY_ID + ":" + env.RAZORPAY_KEY_SECRET),
     },
-    body: JSON.stringify({
-      amount: amountPaise,
-      currency: "INR",
-      receipt: String(quote.id).slice(0, 40),
-      notes: { quote_id: String(quote.id) },
-    }),
+    body: JSON.stringify({ amount: paise, currency: "INR", receipt, notes: { order: receipt } }),
   });
-
-  const order = await res.json();
+  const rz = await res.json();
   if (!res.ok) {
-    console.error("Razorpay order error", JSON.stringify(order));
-    return json({ error: "Could not create payment order" }, 502);
+    console.error("Razorpay order error", JSON.stringify(rz));
+    return json({ error: "Could not start the payment. Please try again." }, 502);
   }
 
-  await env.PDB
-    .prepare("UPDATE quotes SET rzp_order_id = ? WHERE id = ?")
-    .bind(order.id, quote.id)
-    .run();
+  await db.prepare("UPDATE orders SET rzp_order_id=? WHERE n=?").bind(rz.id, o.n).run();
 
   return json({
     key: env.RAZORPAY_KEY_ID,
-    order_id: order.id,
-    amount: order.amount,
-    currency: order.currency,
+    order_id: rz.id,
+    amount: rz.amount,
+    currency: rz.currency,
+    receipt,
+    name: me.name,
+    email: me.email,
   });
 }
